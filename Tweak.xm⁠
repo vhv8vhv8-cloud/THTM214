@@ -1,10 +1,20 @@
 static void THTMTranslateText(NSString *source, void (^completion)(NSString *)) {
     if (!completion) return;
-    if (!gEnabled || !gAPIKey.length || !THTMIsValidText(source)) {
+
+    // --- Validate đầu vào ---
+    NSString *key = [gAPIKey stringByTrimmingCharactersInSet:
+                     [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!gEnabled || key.length == 0 || !THTMIsValidText(source)) {
         completion(nil);
         return;
     }
-    
+
+    // Google v2 giới hạn ~5k ký tự/lần (khuyến nghị). Cắt an toàn theo unichar.
+    if (source.length > 5000) {
+        source = [source substringToIndex:5000];
+    }
+
+    // --- Cache ---
     NSString *cacheKey = THTMCacheKey(source);
     NSString *cached = [gCache objectForKey:cacheKey];
     if (cached.length) {
@@ -12,96 +22,136 @@ static void THTMTranslateText(NSString *source, void (^completion)(NSString *)) 
         return;
     }
 
-    // ✅ Dùng POST + JSON — đúng chuẩn tài liệu Google
-    NSString *baseURL = @"https://translation.googleapis.com/language/translate/v2";
-    NSString *urlString = [NSString stringWithFormat:@"%@?key=%@", baseURL, gAPIKey];
+    // --- Build URL (encode key) ---
+    NSString *encodedKey = [key stringByAddingPercentEncodingWithAllowedCharacters:
+                            [NSCharacterSet URLQueryAllowedCharacterSet]];
+    if (!encodedKey) {
+        THTMLog(@"❌ Không encode được API key");
+        completion(nil);
+        return;
+    }
+
+    NSString *urlString = [NSString stringWithFormat:
+        @"https://translation.googleapis.com/language/translate/v2?key=%@", encodedKey];
     NSURL *url = [NSURL URLWithString:urlString];
-    
     if (!url) {
         THTMLog(@"❌ URL không hợp lệ");
         completion(nil);
         return;
     }
 
-    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    // --- Request ---
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url
+                                                          cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                      timeoutInterval:15.0];
     request.HTTPMethod = @"POST";
     [request setValue:@"application/json; charset=utf-8" forHTTPHeaderField:@"Content-Type"];
-    
+    [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+
     NSDictionary *bodyDict = @{
         @"q": source,
-        @"target": gTargetLanguage,
+        @"target": gTargetLanguage ?: @"en",
         @"format": @"text"
     };
-    
+
     NSError *jsonError = nil;
-    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:bodyDict options:0 error:&jsonError];
-    
-    if (jsonError) {
+    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:bodyDict
+                                                     options:0
+                                                       error:&jsonError];
+    if (jsonError || !request.HTTPBody) {
         THTMLog(@"❌ Lỗi tạo JSON: %@", jsonError.localizedDescription);
         completion(nil);
         return;
     }
 
-    THTMLog(@"📤 Đang dịch: '%@'", source.length > 50 ? [[source substringToIndex:50] stringByAppendingString:@"..."] : source);
-    
-    [[[gSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSHTTPURLResponse *response, NSError *error) {
+    THTMLog(@"📤 Đang dịch: '%@'",
+            source.length > 50
+                ? [[source substringToIndex:50] stringByAppendingString:@"..."]
+                : source);
+
+    // --- Gọi API ---
+    [[[gSession dataTaskWithRequest:request
+                 completionHandler:^(NSData *data, NSHTTPURLResponse *response, NSError *error) {
+
+        // Helper trả kết quả về main thread đúng 1 lần
+        void (^finish)(NSString *) = ^(NSString *result) {
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(result); });
+        };
+
         if (error) {
-            THTMLog(@"❌ Lỗi mạng: %@ — Mã: %ld", error.localizedDescription, (long)error.code);
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+            THTMLog(@"❌ Lỗi mạng: %@ — Mã: %ld",
+                    error.localizedDescription, (long)error.code);
+            finish(nil);
             return;
         }
-        
+
+        if (!response) {
+            THTMLog(@"❌ Không có HTTP response");
+            finish(nil);
+            return;
+        }
+
         NSInteger statusCode = response.statusCode;
         THTMLog(@"📥 Mã trạng thái: %ld", (long)statusCode);
-        
+
         if (statusCode != 200) {
-            NSString *respStr = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            NSString *respStr = data
+                ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
+                : @"(null)";
             THTMLog(@"⚠️ Phản hồi lỗi: %@", respStr);
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+            finish(nil);
             return;
         }
-        
-        if (!data) {
+
+        if (!data.length) {
             THTMLog(@"❌ Không có dữ liệu trả về");
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+            finish(nil);
             return;
         }
-        
+
         NSError *parseError = nil;
-        NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseError];
-        
-        if (parseError) {
+        id parsed = [NSJSONSerialization JSONObjectWithData:data
+                                                   options:0
+                                                     error:&parseError];
+        if (parseError || ![parsed isKindOfClass:[NSDictionary class]]) {
             THTMLog(@"❌ Lỗi phân tích JSON: %@", parseError.localizedDescription);
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+            finish(nil);
             return;
         }
-        
-        // Kiểm tra lỗi từ API
+        NSDictionary *json = (NSDictionary *)parsed;
+
         NSDictionary *apiError = json[@"error"];
         if (apiError) {
-            THTMLog(@"❌ Lỗi API: %@ (%ld)", apiError[@"message"], [apiError[@"code"] integerValue]);
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+            THTMLog(@"❌ Lỗi API: %@ (%ld)",
+                    apiError[@"message"], (long)[apiError[@"code"] integerValue]);
+            finish(nil);
             return;
         }
-        
+
         NSArray *translations = json[@"data"][@"translations"];
-        if (!translations || translations.count == 0) {
+        if (![translations isKindOfClass:[NSArray class]] || translations.count == 0) {
             THTMLog(@"⚠️ Không có bản dịch nào");
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+            finish(nil);
             return;
         }
-        
-        NSString *translatedText = translations[0][@"translatedText"];
-        if (!translatedText || translatedText.length == 0) {
+
+        NSDictionary *first = translations.firstObject;
+        NSString *translatedText = [first isKindOfClass:[NSDictionary class]]
+                                   ? first[@"translatedText"] : nil;
+
+        if (![translatedText isKindOfClass:[NSString class]] || translatedText.length == 0) {
             THTMLog(@"⚠️ Bản dịch rỗng");
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+            finish(nil);
             return;
         }
-        
+
         THTMLog(@"✅ Dịch thành công: '%@'", translatedText);
-        [gCache setObject:translatedText forKey:cacheKey];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            completion(translatedText);
-        });
+
+        // Ghi cache an toàn (giả sử gCache là NSCache — thread-safe).
+        if ([gCache respondsToSelector:@selector(setObject:forKey:)]) {
+            [gCache setObject:translatedText forKey:cacheKey];
+        }
+
+        finish(translatedText);
     }] resume];
 }
