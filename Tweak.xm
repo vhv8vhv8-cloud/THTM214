@@ -1,7 +1,14 @@
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+
+// Nếu bạn đang dùng Logos thì có thể thêm:
+#import <substrate.h>   // hoặc logos header nếu cần
+
+// ====================== HÀM DỊCH ======================
 static void THTMTranslateText(NSString *source, void (^completion)(NSString *)) {
     if (!completion) return;
     
-    // Helper để luôn gọi completion trên main queue
+    // Helper luôn gọi completion trên main queue
     void (^safeCompletion)(NSString *) = ^(NSString *result) {
         if ([NSThread isMainThread]) {
             completion(result);
@@ -24,7 +31,6 @@ static void THTMTranslateText(NSString *source, void (^completion)(NSString *)) 
         return;
     }
 
-    // ✅ Dùng POST + JSON — đúng chuẩn tài liệu Google
     NSString *baseURL = @"https://translation.googleapis.com/language/translate/v2";
     NSString *urlString = [NSString stringWithFormat:@"%@?key=%@", baseURL, gAPIKey];
     NSURL *url = [NSURL URLWithString:urlString];
@@ -42,7 +48,7 @@ static void THTMTranslateText(NSString *source, void (^completion)(NSString *)) 
     NSDictionary *bodyDict = @{
         @"q": source,
         @"target": gTargetLanguage,
-        @"format": @"text"          // quan trọng: tránh HTML entities
+        @"format": @"text"
     };
     
     NSError *jsonError = nil;
@@ -88,7 +94,6 @@ static void THTMTranslateText(NSString *source, void (^completion)(NSString *)) 
             return;
         }
         
-        // Kiểm tra lỗi từ API
         NSDictionary *apiError = json[@"error"];
         if (apiError) {
             THTMLog(@"❌ Lỗi API: %@ (%ld)", apiError[@"message"], [apiError[@"code"] integerValue]);
@@ -110,7 +115,7 @@ static void THTMTranslateText(NSString *source, void (^completion)(NSString *)) 
             return;
         }
         
-        // Decode một số HTML entities còn sót (dù đã dùng format=text)
+        // Decode HTML entities còn sót
         translatedText = [translatedText stringByReplacingOccurrencesOfString:@"&#39;" withString:@"'"];
         translatedText = [translatedText stringByReplacingOccurrencesOfString:@"&quot;" withString:@"\""];
         translatedText = [translatedText stringByReplacingOccurrencesOfString:@"&amp;" withString:@"&"];
