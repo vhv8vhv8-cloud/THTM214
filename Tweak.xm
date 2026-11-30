@@ -1,14 +1,9 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 
-// Nếu bạn đang dùng Logos thì có thể thêm:
-#import <substrate.h>   // hoặc logos header nếu cần
-
-// ====================== HÀM DỊCH ======================
 static void THTMTranslateText(NSString *source, void (^completion)(NSString *)) {
     if (!completion) return;
     
-    // Helper luôn gọi completion trên main queue
     void (^safeCompletion)(NSString *) = ^(NSString *result) {
         if ([NSThread isMainThread]) {
             completion(result);
