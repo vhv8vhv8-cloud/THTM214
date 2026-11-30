@@ -9,7 +9,6 @@
 static NSString * const THTMPrefsPath = @"/var/mobile/Library/Preferences/com.thtm.tweak.plist";
 static NSInteger const THTMButtonTag = 0x5448544D;
 
-static char THTMWindowButtonKey;
 static char THTMTranslatedKey;
 
 static BOOL gEnabled = YES;
