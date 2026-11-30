@@ -1,0 +1,9 @@
+package: com.thtm.tweak
+name: THTM
+author: THTM
+description: Screen translation tweak with floating icon using Google Translate API.
+depends: mobilesubstrate (>= 0.9.5000), firmware (>= 13.0)
+version: 1.0.0
+architecture: iphoneos-arm
+maintainer: THTM
+section: Tweaks
