@@ -1,4 +1,3 @@
-// Tweak.xm — THTM (Screen Translation Tweak)
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
@@ -6,21 +5,21 @@
 
 static NSString * const THTMPrefsPath = @"/var/mobile/Library/Preferences/com.thtm.tweak.plist";
 static NSInteger const THTMButtonTag = 0x5448544D;
-
 static char THTMTranslatedKey;
 
 static BOOL gEnabled = YES;
 static NSString *gAPIKey = nil;
 static NSString *gTargetLanguage = @"vi";
-static NSCache<NSString *, NSString *> *gCache;
-static NSURLSession *gSession;
+static NSCache<NSString *, NSString *> *gCache = nil;
+static NSURLSession *gSession = nil;
 
 #define THTMLog(fmt, ...) NSLog(@"[THTM] " fmt, ##__VA_ARGS__)
 
 static void THTMLoadPreferences(void) {
     NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:THTMPrefsPath];
     if (![prefs isKindOfClass:NSDictionary.class]) return;
-    if (prefs[@"Enabled"]) gEnabled = [prefs[@"Enabled"] boolValue];
+    id enabled = prefs[@"Enabled"];
+    if (enabled) gEnabled = [enabled boolValue];
     id key = prefs[@"GoogleAPIKey"];
     if ([key isKindOfClass:NSString.class]) {
         gAPIKey = [[key stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] copy];
@@ -54,38 +53,70 @@ static void THTMTranslateText(NSString *source, void (^completion)(NSString *)) 
         completion(cached);
         return;
     }
-    NSURLComponents *components = [NSURLComponents componentsWithString:@"https://translation.googleapis.com/language/translate/v2"];
-    components.queryItems = @[[NSURLQueryItem queryItemWithName:@"key" value:gAPIKey]];
-    NSURL *url = components.URL;
+
+    // ✅ SỬA: Thêm đầy đủ tham số cho Google Translate API v2
+    NSString *encodedSource = [source stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet];
+    NSString *urlString = [NSString stringWithFormat:@"https://translation.googleapis.com/language/translate/v2?q=%@&target=%@&format=text&key=%@",
+                           encodedSource, gTargetLanguage, gAPIKey];
+    NSURL *url = [NSURL URLWithString:urlString];
+    
     if (!url) {
+        THTMLog(@"URL không hợp lệ!");
         completion(nil);
         return;
     }
+
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:20.0];
-    request.HTTPMethod = @"POST";
-    [request setValue:@"application/json; charset=utf-8" forHTTPHeaderField:@"Content-Type"];
-    NSError *jsonError = nil;
-    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{
-        @"q": source,
-        @"target": gTargetLanguage ?: @"vi",
-        @"format": @"text"
-    } options:0 error:&jsonError];
-    if (jsonError || !request.HTTPBody) {
-        completion(nil);
-        return;
-    }
+    request.HTTPMethod = @"GET"; // API v2 dùng GET đơn giản hơn cho trường hợp này
+
     [[[gSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSString *translated = nil;
         NSHTTPURLResponse *httpResp = (NSHTTPURLResponse *)response;
-        if (!error && httpResp.statusCode == 200 && data.length > 0) {
-            NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            NSArray *translations = json[@"data"][@"translations"];
-            NSDictionary *first = [translations firstObject];
-            NSString *value = first[@"translatedText"];
-            if ([value isKindOfClass:NSString.class] && value.length > 0) {
-                translated = value;
-            }
+        
+        // ✅ Thêm log chi tiết để dễ debug
+        if (error) {
+            THTMLog(@"Lỗi kết nối: %@", error.localizedDescription);
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+            return;
         }
+        if (httpResp.statusCode != 200) {
+            THTMLog(@"API trả về mã lỗi: %ld", (long)httpResp.statusCode);
+            if (data) {
+                NSDictionary *errJson = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+                THTMLog(@"Chi tiết lỗi: %@", errJson);
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+            return;
+        }
+        if (!data.length) {
+            THTMLog(@"Không nhận được dữ liệu từ API");
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+            return;
+        }
+
+        NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        THTMLog(@"Phản hồi API: %@", json); // Log để kiểm tra cấu trúc trả về
+        
+        NSDictionary *errorDict = json[@"error"];
+        if (errorDict) {
+            THTMLog(@"Lỗi API: %@", errorDict[@"message"]);
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+            return;
+        }
+        
+        NSArray *translations = json[@"data"][@"translations"];
+        if (!translations || translations.count == 0) {
+            THTMLog(@"Không có kết quả dịch");
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+            return;
+        }
+        
+        NSDictionary *first = [translations firstObject];
+        NSString *value = first[@"translatedText"];
+        if ([value isKindOfClass:NSString.class] && value.length > 0) {
+            translated = value;
+        }
+        
         dispatch_async(dispatch_get_main_queue(), ^{
             if (translated.length > 0) {
                 [gCache setObject:translated forKey:cacheKey];
@@ -99,6 +130,7 @@ static void THTMTranslateText(NSString *source, void (^completion)(NSString *)) 
 
 static void THTMScanView(UIView *view) {
     if (!view || view.tag == THTMButtonTag) return;
+    
     if ([view isKindOfClass:UILabel.class]) {
         UILabel *label = (UILabel *)view;
         NSString *source = label.text;
@@ -114,7 +146,8 @@ static void THTMScanView(UIView *view) {
                 });
             }
         }
-    } else if ([view isKindOfClass:UIButton.class]) {
+    }
+    else if ([view isKindOfClass:UIButton.class]) {
         UIButton *button = (UIButton *)view;
         UIControlState states[] = { UIControlStateNormal, UIControlStateHighlighted, UIControlStateSelected };
         for (int i = 0; i < 3; i++) {
@@ -129,7 +162,8 @@ static void THTMScanView(UIView *view) {
                 });
             }
         }
-    } else if ([view isKindOfClass:UITextField.class]) {
+    }
+    else if ([view isKindOfClass:UITextField.class]) {
         UITextField *field = (UITextField *)view;
         NSString *source = field.placeholder;
         if (THTMIsValidText(source)) {
@@ -140,7 +174,8 @@ static void THTMScanView(UIView *view) {
                 strongField.placeholder = translated;
             });
         }
-    } else if ([view isKindOfClass:UITextView.class]) {
+    }
+    else if ([view isKindOfClass:UITextView.class]) {
         UITextView *tv = (UITextView *)view;
         if (!tv.isEditable && THTMIsValidText(tv.text)) {
             __weak UITextView *weakTV = tv;
@@ -151,6 +186,7 @@ static void THTMScanView(UIView *view) {
             });
         }
     }
+    
     for (UIView *child in [view.subviews copy]) {
         THTMScanView(child);
     }
@@ -168,7 +204,7 @@ static void THTMScanView(UIView *view) {
     if (!window) return;
     if (!gAPIKey.length) {
         [sender setTitle:@"API?" forState:UIControlStateNormal];
-        THTMLog(@"Missing GoogleAPIKey in preferences.");
+        THTMLog(@"⚠️ Thiếu GoogleAPIKey trong tệp com.thtm.tweak.plist");
         return;
     }
     [sender setTitle:@"..." forState:UIControlStateNormal];
@@ -177,6 +213,7 @@ static void THTMScanView(UIView *view) {
         [sender setTitle:@"THTM" forState:UIControlStateNormal];
     });
 }
+
 + (void)pan:(UIPanGestureRecognizer *)pan {
     UIView *btn = pan.view;
     UIView *parent = btn.superview;
@@ -234,6 +271,6 @@ static void THTMInstallButton(UIWindow *window) {
         config.timeoutIntervalForRequest = 20.0;
         gSession = [NSURLSession sessionWithConfiguration:config];
         THTMLoadPreferences();
-        THTMLog(@"THTM initialized successfully.");
+        THTMLog(@"✅ THTM initialized successfully. API Key: %@", gAPIKey.length > 0 ? @"Đã thiết lập" : @"CHƯA CÓ");
     }
 }
