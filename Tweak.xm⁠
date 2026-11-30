@@ -1,6 +1,4 @@
 // Tweak.xm — THTM (Screen Translation Tweak)
-// Theos / Logos — UIKit RAM Hierarchy Scanning + Google Translation API
-
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
@@ -19,26 +17,19 @@ static NSURLSession *gSession;
 
 #define THTMLog(fmt, ...) NSLog(@"[THTM] " fmt, ##__VA_ARGS__)
 
-#pragma mark - Preferences
-
 static void THTMLoadPreferences(void) {
     NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:THTMPrefsPath];
     if (![prefs isKindOfClass:NSDictionary.class]) return;
-
     if (prefs[@"Enabled"]) gEnabled = [prefs[@"Enabled"] boolValue];
-
     id key = prefs[@"GoogleAPIKey"];
     if ([key isKindOfClass:NSString.class]) {
         gAPIKey = [[key stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] copy];
     }
-
     id lang = prefs[@"TargetLanguage"];
     if ([lang isKindOfClass:NSString.class] && [lang length]) {
         gTargetLanguage = [lang copy];
     }
 }
-
-#pragma mark - Helpers
 
 static BOOL THTMIsValidText(NSString *text) {
     if (![text isKindOfClass:NSString.class]) return NO;
@@ -51,22 +42,18 @@ static NSString *THTMCacheKey(NSString *source) {
     return [NSString stringWithFormat:@"%@\n%@", gTargetLanguage ?: @"vi", source];
 }
 
-#pragma mark - Translation Engine (Google Translate API)
-
 static void THTMTranslateText(NSString *source, void (^completion)(NSString *)) {
     if (!completion) return;
     if (!gEnabled || !gAPIKey.length || !THTMIsValidText(source)) {
         completion(nil);
         return;
     }
-
     NSString *cacheKey = THTMCacheKey(source);
     NSString *cached = [gCache objectForKey:cacheKey];
     if (cached.length) {
         completion(cached);
         return;
     }
-
     NSURLComponents *components = [NSURLComponents componentsWithString:@"https://translation.googleapis.com/language/translate/v2"];
     components.queryItems = @[[NSURLQueryItem queryItemWithName:@"key" value:gAPIKey]];
     NSURL *url = components.URL;
@@ -74,29 +61,22 @@ static void THTMTranslateText(NSString *source, void (^completion)(NSString *)) 
         completion(nil);
         return;
     }
-
-    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url
-                                                           cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
-                                                       timeoutInterval:20.0];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:20.0];
     request.HTTPMethod = @"POST";
     [request setValue:@"application/json; charset=utf-8" forHTTPHeaderField:@"Content-Type"];
-
     NSError *jsonError = nil;
     request.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{
         @"q": source,
         @"target": gTargetLanguage ?: @"vi",
         @"format": @"text"
     } options:0 error:&jsonError];
-
     if (jsonError || !request.HTTPBody) {
         completion(nil);
         return;
     }
-
     [[[gSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSString *translated = nil;
         NSHTTPURLResponse *httpResp = (NSHTTPURLResponse *)response;
-
         if (!error && httpResp.statusCode == 200 && data.length > 0) {
             NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
             NSArray *translations = json[@"data"][@"translations"];
@@ -106,7 +86,6 @@ static void THTMTranslateText(NSString *source, void (^completion)(NSString *)) 
                 translated = value;
             }
         }
-
         dispatch_async(dispatch_get_main_queue(), ^{
             if (translated.length > 0) {
                 [gCache setObject:translated forKey:cacheKey];
@@ -118,11 +97,8 @@ static void THTMTranslateText(NSString *source, void (^completion)(NSString *)) 
     }] resume];
 }
 
-#pragma mark - RAM Hierarchy View Scanner
-
 static void THTMScanView(UIView *view) {
     if (!view || view.tag == THTMButtonTag) return;
-
     if ([view isKindOfClass:UILabel.class]) {
         UILabel *label = (UILabel *)view;
         NSString *source = label.text;
@@ -175,13 +151,10 @@ static void THTMScanView(UIView *view) {
             });
         }
     }
-
     for (UIView *child in [view.subviews copy]) {
         THTMScanView(child);
     }
 }
-
-#pragma mark - Floating Icon Controller
 
 @interface THTMController : NSObject
 + (void)tap:(UIButton *)sender;
@@ -193,30 +166,24 @@ static void THTMScanView(UIView *view) {
     if (!gEnabled) return;
     UIWindow *window = sender.window;
     if (!window) return;
-
     if (!gAPIKey.length) {
         [sender setTitle:@"API?" forState:UIControlStateNormal];
         THTMLog(@"Missing GoogleAPIKey in preferences.");
         return;
     }
-
     [sender setTitle:@"..." forState:UIControlStateNormal];
     THTMScanView(window);
-
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [sender setTitle:@"THTM" forState:UIControlStateNormal];
     });
 }
-
 + (void)pan:(UIPanGestureRecognizer *)pan {
     UIView *btn = pan.view;
     UIView *parent = btn.superview;
     if (!btn || !parent) return;
-
     CGPoint delta = [pan translationInView:parent];
     btn.center = CGPointMake(btn.center.x + delta.x, btn.center.y + delta.y);
     [pan setTranslation:CGPointZero inView:parent];
-
     if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
         CGFloat w = parent.bounds.size.width;
         CGFloat x = btn.center.x < w / 2 ? 30 : w - 30;
@@ -230,7 +197,6 @@ static void THTMScanView(UIView *view) {
 
 static void THTMInstallButton(UIWindow *window) {
     if (!window || window.hidden || [window viewWithTag:THTMButtonTag]) return;
-
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
     btn.tag = THTMButtonTag;
     btn.frame = CGRectMake(20, 150, 52, 52);
@@ -243,11 +209,9 @@ static void THTMInstallButton(UIWindow *window) {
     btn.layer.shadowOffset = CGSizeMake(0, 2);
     btn.layer.shadowOpacity = 0.3;
     btn.layer.shadowRadius = 4;
-
     [btn addTarget:THTMController.class action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:THTMController.class action:@selector(pan:)];
     [btn addGestureRecognizer:pan];
-
     [window addSubview:btn];
     [window bringSubviewToFront:btn];
 }
@@ -266,11 +230,9 @@ static void THTMInstallButton(UIWindow *window) {
         gCache = [NSCache new];
         gCache.countLimit = 1000;
         gCache.totalCostLimit = 4 * 1024 * 1024;
-
         NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
         config.timeoutIntervalForRequest = 20.0;
         gSession = [NSURLSession sessionWithConfiguration:config];
-
         THTMLoadPreferences();
         THTMLog(@"THTM initialized successfully.");
     }
