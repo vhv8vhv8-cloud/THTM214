@@ -8,21 +8,16 @@ on:
 jobs:
   build:
     runs-on: macos-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
 
       - name: Install Theos
         run: |
-          git clone --recursive https://github.com/theos/theos.git $HOME/theos
+          git clone --depth=1 --recursive https://github.com/theos/theos.git $HOME/theos
           echo "THEOS=$HOME/theos" >> $GITHUB_ENV
           echo "$HOME/theos/bin" >> $GITHUB_PATH
 
       - name: Build Package
-        run: make package
-
-      - name: Upload Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: com.thtm.tweak.deb
-          path: packages/*.deb
+        run: make package VERBOSE=1
